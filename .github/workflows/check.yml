@@ -3,7 +3,12 @@ name: Check hairdresser slots
 on:
   schedule:
     - cron: "*/5 * * * *"   # every 5 min (GitHub may run it a few minutes late)
-  workflow_dispatch: {}      # lets you run it by hand from the Actions tab
+  workflow_dispatch:         # lets you run it by hand from the Actions tab
+    inputs:
+      test:
+        description: "Send a test alert to your phone"
+        type: boolean
+        default: false
 
 permissions:
   contents: write            # to save state.json (what was already announced)
@@ -22,6 +27,7 @@ jobs:
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           TARGET_DATES: "2026-12-24"
+          TEST_NOTIFY: ${{ inputs.test }}
         run: python3 checker.py
       - name: Save state if it changed
         run: |

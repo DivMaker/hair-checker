@@ -92,6 +92,11 @@ def main():
     state.setdefault("failures", 0)
     before = json.dumps(state, sort_keys=True)
 
+    if os.environ.get("TEST_NOTIFY") == "true":
+        notify("✂️ TEST: Ana Selan prost termin",
+               "To je test. Pravi alarm bo izgledal tako. (This is a test of a real slot alert.)",
+               priority="urgent", tags="scissors,rotating_light")
+
     now = local_now()
     today = now.strftime("%Y-%m-%d")
     dates = [d for d in TARGET_DATES if d >= today]
@@ -130,7 +135,7 @@ def main():
             state["heartbeat"] = today
             summary = "; ".join(f"{fmt_date(d)}: {', '.join(state['slots'].get(d, [])) or 'nič prostega'}"
                                 for d in dates)
-            notify("Checker alive", f"Still watching. {summary}", priority="low", tags="eyes")
+            notify("Checker alive", f"Still watching. {summary}", priority="default", tags="eyes")
 
     if json.dumps(state, sort_keys=True) != before:
         with open(STATE_FILE, "w") as f:
