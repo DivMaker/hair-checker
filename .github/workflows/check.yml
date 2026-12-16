@@ -2,7 +2,10 @@ name: Check hairdresser slots
 
 on:
   schedule:
-    - cron: "*/5 * * * *"   # every 5 min (GitHub may run it a few minutes late)
+    - cron: "17 * * * *"     # backup: restarts the chain if it ever breaks (GitHub may run it late)
+  push:
+    branches: [main]
+    paths: ["checker.py", ".github/workflows/check.yml"]
   workflow_dispatch:         # lets you run it by hand from the Actions tab
     inputs:
       test:
@@ -12,29 +15,29 @@ on:
 
 permissions:
   contents: write            # to save state.json (what was already announced)
+  actions: write             # to start the next run when this one ends
 
 concurrency:
   group: slot-checker
-  cancel-in-progress: false
+  cancel-in-progress: false  # never two checkers at once; extra starts wait their turn
 
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 350     # GitHub's limit is 360
     steps:
       - uses: actions/checkout@v4
-      - name: Check for free slots
+      - name: Check for free slots every ~5 minutes for 5.5 hours
+        id: checker
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           TARGET_DATES: "2026-12-24"
           TEST_NOTIFY: ${{ inputs.test }}
+          LOOP_MINUTES: "330"
+          COMMIT_STATE: "1"
         run: python3 checker.py
-      - name: Save state if it changed
-        run: |
-          if [ -n "$(git status --porcelain state.json)" ]; then
-            git config user.name "slot-checker"
-            git config user.email "slot-checker@users.noreply.github.com"
-            git add state.json
-            git commit -m "Update slot state"
-            git push || echo "push failed, will retry next run"
-          fi
+      - name: Start the next run
+        if: steps.checker.outputs.active == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run check.yml --ref main

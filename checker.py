@@ -6,6 +6,7 @@ Looks only, never books. Uses only the Python standard library.
 import json
 import os
 import random
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -83,20 +84,24 @@ def fmt_date(date):
     return f"{DAYS_SL[d.weekday()]} {d.day}.{d.month}."
 
 
-def main():
-    state = {}
-    if os.path.exists(STATE_FILE):
-        with open(STATE_FILE) as f:
-            state = json.load(f)
-    state.setdefault("slots", {})
-    state.setdefault("failures", 0)
-    before = json.dumps(state, sort_keys=True)
+def save_state(state):
+    with open(STATE_FILE, "w") as f:
+        json.dump(state, f, indent=2, sort_keys=True)
+    if os.environ.get("COMMIT_STATE") == "1":
+        # Save to GitHub right away, so a restarted run remembers what was announced.
+        cmds = [["git", "add", STATE_FILE],
+                ["git", "-c", "user.name=slot-checker",
+                 "-c", "user.email=slot-checker@users.noreply.github.com",
+                 "commit", "-qm", "Update slot state"],
+                ["git", "push", "-q"]]
+        for c in cmds:
+            if subprocess.run(c).returncode != 0:
+                print("  (could not save state to GitHub, will retry on the next change)")
+                break
 
-    if os.environ.get("TEST_NOTIFY") == "true":
-        notify("✂️ TEST: Ana Selan prost termin",
-               "To je test. Pravi alarm bo izgledal tako. (This is a test of a real slot alert.)",
-               priority="urgent", tags="scissors,rotating_light")
 
+def check_once(state):
+    """One check. Returns False once all target dates have passed."""
     now = local_now()
     today = now.strftime("%Y-%m-%d")
     dates = [d for d in TARGET_DATES if d >= today]
@@ -105,41 +110,69 @@ def main():
         if not state.get("finished"):
             state["finished"] = True
             notify("Checker finished", "Target date passed, the checker has stopped.", tags="checkered_flag")
-    else:
-        if "--no-jitter" not in sys.argv:
-            time.sleep(random.uniform(0, 45))  # don't hit the site at the same second every time
-        try:
-            for date in dates:
-                slots = fetch_slots(date)
-                old = set(state["slots"].get(date, []))
-                new = [s for s in slots if s not in old]
-                print(f"{date}: free {slots or 'none'}; new {new or 'none'}")
-                if new:
-                    notify(f"✂️ Ana Selan: prost termin {fmt_date(date)}",
-                           f"Novo: {', '.join(new)}\nVse prosto: {', '.join(slots)}\nTapni za rezervacijo.",
-                           priority="urgent", tags="scissors,rotating_light")
-                state["slots"][date] = slots
-            if state["failures"] >= FAIL_ALERT_AFTER:
-                notify("Checker working again", "The booking site is responding again.", tags="white_check_mark")
-            state["failures"] = 0
-        except Exception as e:  # network error, site changed, blocked...
-            state["failures"] += 1
-            print(f"ERROR ({state['failures']} in a row): {e!r}")
-            if state["failures"] == FAIL_ALERT_AFTER:
-                notify("⚠️ Checker is broken",
-                       f"{FAIL_ALERT_AFTER} failed checks in a row: {e!r}. Check manually until fixed.",
-                       priority="high", tags="warning")
+        return False
+    try:
+        for date in dates:
+            slots = fetch_slots(date)
+            old = set(state["slots"].get(date, []))
+            new = [s for s in slots if s not in old]
+            print(f"{now:%H:%M} {date}: free {slots or 'none'}; new {new or 'none'}", flush=True)
+            if new:
+                notify(f"✂️ Ana Selan: prost termin {fmt_date(date)}",
+                       f"Novo: {', '.join(new)}\nVse prosto: {', '.join(slots)}\nTapni za rezervacijo.",
+                       priority="urgent", tags="scissors,rotating_light")
+            state["slots"][date] = slots
+        if state["failures"] >= FAIL_ALERT_AFTER:
+            notify("Checker working again", "The booking site is responding again.", tags="white_check_mark")
+        state["failures"] = 0
+    except Exception as e:  # network error, site changed, blocked...
+        state["failures"] += 1
+        print(f"ERROR ({state['failures']} in a row): {e!r}", flush=True)
+        if state["failures"] == FAIL_ALERT_AFTER:
+            notify("⚠️ Checker is broken",
+                   f"{FAIL_ALERT_AFTER} failed checks in a row: {e!r}. Check manually until fixed.",
+                   priority="high", tags="warning")
 
-        # Daily "still alive" message after 9:00 local time.
-        if now.hour >= 9 and state.get("heartbeat") != today:
-            state["heartbeat"] = today
-            summary = "; ".join(f"{fmt_date(d)}: {', '.join(state['slots'].get(d, [])) or 'nič prostega'}"
-                                for d in dates)
-            notify("Checker alive", f"Still watching. {summary}", priority="default", tags="eyes")
+    # Daily "still alive" message after 9:00 local time.
+    if now.hour >= 9 and state.get("heartbeat") != today:
+        state["heartbeat"] = today
+        summary = "; ".join(f"{fmt_date(d)}: {', '.join(state['slots'].get(d, [])) or 'nič prostega'}"
+                            for d in dates)
+        notify("Checker alive", f"Still watching. {summary}", priority="default", tags="eyes")
+    return True
 
-    if json.dumps(state, sort_keys=True) != before:
-        with open(STATE_FILE, "w") as f:
-            json.dump(state, f, indent=2, sort_keys=True)
+
+def main():
+    state = {}
+    if os.path.exists(STATE_FILE):
+        with open(STATE_FILE) as f:
+            state = json.load(f)
+    state.setdefault("slots", {})
+    state.setdefault("failures", 0)
+
+    if os.environ.get("TEST_NOTIFY") == "true":
+        notify("✂️ TEST: Ana Selan prost termin",
+               "To je test. Pravi alarm bo izgledal tako. (This is a test of a real slot alert.)",
+               priority="urgent", tags="scissors,rotating_light")
+
+    # LOOP_MINUTES=0: check once. Otherwise keep checking every ~5 min for that long.
+    loop_minutes = float(os.environ.get("LOOP_MINUTES", "0"))
+    deadline = time.time() + loop_minutes * 60
+    active = True
+    while True:
+        before = json.dumps(state, sort_keys=True)
+        active = check_once(state)
+        if json.dumps(state, sort_keys=True) != before:
+            save_state(state)
+        if not active or time.time() + 300 > deadline:
+            break
+        time.sleep(random.uniform(270, 330))  # ~5 min, never at the same second
+
+    # Tell the workflow whether to start the next run.
+    out = os.environ.get("GITHUB_OUTPUT")
+    if out:
+        with open(out, "a") as f:
+            f.write(f"active={'true' if active else 'false'}\n")
 
 
 if __name__ == "__main__":
